@@ -1404,12 +1404,16 @@ async function processWebhook(env, payload, ctx) {
       }
       const phoneId = value.metadata?.phone_number_id;
       if (!phoneId) continue;
+      const statusUpdates = [];
       for (const status of value.statuses || []) {
         const old = await env.DB.prepare("SELECT * FROM messages WHERE wa_message_id=?").bind(status.id).first();
+        let currentStatus = old && old.status;
         if (old && (STATUS_ORDER[status.status] || 0) >= (STATUS_ORDER[old.status] || 0)) {
+          currentStatus = status.status;
           await env.DB.prepare("UPDATE messages SET status=?,error_code=?,error_message=? WHERE wa_message_id=?")
             .bind(status.status, status.errors?.[0]?.code?.toString() || null, metaErrText(status.errors?.[0]), status.id).run();
         }
+        if (old) statusUpdates.push({ conversation_id: old.conversation_id, message_id: old.id, wa_message_id: status.id, status: currentStatus });
         await env.DB.prepare("INSERT INTO message_status(message_id,wa_message_id,status,error_code,error_message,timestamp) VALUES(?,?,?,?,?,?)")
           .bind(old?.id || null, status.id, status.status, status.errors?.[0]?.code?.toString() || null, metaErrText(status.errors?.[0]), Number(status.timestamp) || now()).run();
         if (status.status === "failed" && old && old.retry_json && Number(status.errors && status.errors[0] && status.errors[0].code) === 130429) { try { await env.DB.prepare("UPDATE messages SET retry_at=? WHERE id=? AND retry_at IS NULL").bind(now() + 600, old.id).run(); } catch (e) {} }
@@ -1436,7 +1440,7 @@ async function processWebhook(env, payload, ctx) {
         }
       }
       if (value.statuses && value.statuses.length) {
-        const wsSt = notifyInboxWs(env, { kind: "status" });
+        const wsSt = notifyInboxWs(env, { kind: "status", statuses: statusUpdates });
         if (ctx && ctx.waitUntil) ctx.waitUntil(wsSt); else await wsSt;
       }
       for (const message of value.messages || []) {
@@ -5035,7 +5039,8 @@ async function api(request, env, ctx) {
       return new Response("DB_INSERT_FAILED: " + msg, { status: 500 });
     }
     const hasInboundMsgs = Array.isArray(payload && payload.entry) && payload.entry.some(e => Array.isArray(e && e.changes) && e.changes.some(c => c && c.value && Array.isArray(c.value.messages) && c.value.messages.length > 0));
-    if (!hasInboundMsgs && env.SAAS_QUEUE && typeof env.SAAS_QUEUE.send === "function") {
+    const hasStatusUpdates = Array.isArray(payload && payload.entry) && payload.entry.some(e => Array.isArray(e && e.changes) && e.changes.some(c => c && c.value && Array.isArray(c.value.statuses) && c.value.statuses.length > 0));
+    if (!hasInboundMsgs && !hasStatusUpdates && env.SAAS_QUEUE && typeof env.SAAS_QUEUE.send === "function") {
       try {
         await env.SAAS_QUEUE.send({ kind: "webhook_event", event_key: key, payload });
         return new Response("OK", { status: 200 });
@@ -11110,6 +11115,8 @@ function connectInboxWs(){
         if(d&&d.type==='inbox_event'){
           if(d.kind==='broadcast'){
             try{window.dispatchEvent(new CustomEvent('df:bc',{detail:d}))}catch(e){}
+          }else if(d.kind==='status'&&ibApplyStatusEvent(d)){
+            return;
           }else{
             pushQuickSync(d);
           }
@@ -11706,6 +11713,34 @@ function ibFindByWa(wa){
   for(var i=0;i<IB.msgs.length;i++)if(IB.msgs[i].wa_message_id===wa)return IB.msgs[i];
   return null;
 }
+function ibSyncTicks(m){
+  var box=$('#msgs');if(!box)return;
+  (m||[]).forEach(function(x){
+    if(!x||x.direction!=='out')return;
+    var row=box.querySelector('.ib-m[data-mid="'+Number(x.id)+'"]');
+    if(!row)return;
+    var tick=row.querySelector('.ib-meta .ib-tick');
+    if(tick)tick.outerHTML=ibTicks(x);
+  });
+}
+function ibApplyStatusEvent(d){
+  if(!d||!Array.isArray(d.statuses)||!d.statuses.length)return false;
+  var refresh=false,rank={sent:1,delivered:2,read:3,failed:99};
+  d.statuses.forEach(function(s){
+    if(!s||!s.status)return;
+    if(s.status==='failed'){refresh=true;return}
+    var m=null;
+    if(s.message_id)for(var i=0;i<IB.msgs.length;i++)if(Number(IB.msgs[i].id)===Number(s.message_id)){m=IB.msgs[i];break}
+    if(!m&&s.wa_message_id)m=ibFindByWa(s.wa_message_id);
+    if(!m||(rank[s.status]||0)<(rank[m.status]||0))return;
+    m.status=s.status;
+  });
+  if(refresh)return false;
+  ibSyncTicks(IB.msgs);
+  CHAT_SIG=msgSig(IB.msgs);
+  try{if(CHAT_ID&&IB_CHAT_CACHE[CHAT_ID])IB_CHAT_CACHE[CHAT_ID].msgs=IB.msgs}catch(e){}
+  return true;
+}
 function ibSnippet(x){
   if(!x)return 'Message';
   var t=x.type,b=String(x.body||'').trim();
@@ -11959,7 +11994,7 @@ function msgsHtml(m){
 }
 
 function msgSig(m){
-  return m.map(function(x){return x.id+':'+x.status+':'+(x.react_in||'')+(x.react_out||'')}).join(',');
+  return m.map(function(x){return x.id+':'+(x.status==='failed'?'failed':'')+':'+(x.react_in||'')+(x.react_out||'')}).join(',');
 }
 
 
@@ -13528,6 +13563,7 @@ async function refreshChat(force){
   if(id!==CHAT_ID)return;
   var cv=r[0],m=r[1];
   IB.cur=cv;IB.msgs=m;
+  ibSyncTicks(m);
   try{ibCacheSet(id,cv,m)}catch(e){}
   CHAT_WIN=Number(cv.last_customer_message_at||0);
   CHAT_REF=Number(cv.last_referral_at||0);
@@ -13581,7 +13617,7 @@ async function tick(){
     NOTIF_N=u.n;
     if(CUR_PAGE==='inbox'&&Date.now()-(window.__ibInitAt||0)>6000){
       var chg=(IB.lastT!==undefined&&u.t!==IB.lastT);
-      if(CHAT_ID&&(chg||TICKS%(vis?75:gap*5)===0))await refreshChat();
+      if(CHAT_ID&&(chg||!WS_OK||TICKS%(vis?75:gap*5)===0))await refreshChat();
       if(chg||(IB.lastUnread!==undefined&&u.n!==IB.lastUnread)||TICKS%(vis?150:gap*10)===0)await ibRefreshList();
       IB.lastUnread=u.n;IB.lastT=u.t;
     }else if(CUR_PAGE==='inbox'&&IB.lastT===undefined){
@@ -13589,11 +13625,14 @@ async function tick(){
     }
   }catch(e){}
   POLLING=false;
+  if(WS_SYNC_QUEUED){WS_SYNC_QUEUED=false;pushQuickSync()}
 }
+var WS_SYNC_QUEUED=false;
 async function pushQuickSync(wsEvt){
   // Fired the instant a push notification or Durable Object WebSocket inbox_event arrives
   // so the open Inbox updates with 0-delay while keeping background polling minimal.
-  if($('#app').classList.contains('hidden')||POLLING)return;
+  if($('#app').classList.contains('hidden'))return;
+  if(POLLING){WS_SYNC_QUEUED=true;return}
   POLLING=true;
   try{
     var u=await api('/unread');
@@ -13601,12 +13640,18 @@ async function pushQuickSync(wsEvt){
     if(NOTIF_N!==null&&u.n>NOTIF_N)playNotifySound();
     NOTIF_N=u.n;
     if(CUR_PAGE==='inbox'){
-      await ibRefreshList();
-      if(CHAT_ID)await refreshChat();
+      if(wsEvt&&wsEvt.kind==='status'){
+        if(CHAT_ID)await refreshChat();
+      }else{
+        var jobs=[ibRefreshList()];
+        if(CHAT_ID)jobs.push(refreshChat());
+        await Promise.all(jobs);
+      }
       IB.lastUnread=u.n;IB.lastT=u.t;
     }
   }catch(e){}
   POLLING=false;
+  if(WS_SYNC_QUEUED){WS_SYNC_QUEUED=false;pushQuickSync()}
 }
 
 /* ---------- actions ---------- */
