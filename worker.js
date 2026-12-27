@@ -10318,12 +10318,12 @@ body[data-page=inbox] .top{display:none}
 .ib-tpl.openwin .ib-tplbar .tplArrow{background:#2563eb}
 .ib-qrow{display:flex;gap:8px;padding:8px 14px;background:#fff7ed;border-bottom:1px solid #fed7aa}.ib-qcreate{flex:1;background:#f97316;color:#fff;border:0;border-radius:10px;padding:10px 12px;font-size:14px;font-weight:700;cursor:pointer}.ib-qdrop{flex:none;background:#fff;color:#374151;border:1px solid #cbd5e1;border-radius:10px;padding:10px 12px;font-size:13px;font-weight:600;cursor:pointer}
 .ib-hstatus select{width:auto;margin:0;padding:4px 8px;font-size:12px;font-weight:600;border-radius:9px;background:#fef9c3;border:1px solid #fde68a;color:#854d0e}
-.ib-msgs{flex:1;min-height:0;overflow-y:auto;padding:14px 5%}
+.ib-msgs{flex:1;min-height:0;overflow-y:auto;padding:14px 5%;scroll-behavior:smooth;-webkit-overflow-scrolling:touch}
 .ib-day{text-align:center;margin:12px 0}
 .ib-day span{background:#fff;color:#64748b;font-size:12px;padding:3px 12px;border-radius:10px;box-shadow:0 1px 2px #0000001a}
 .ib-m{display:flex;margin:3px 0}
 .ib-m.out{justify-content:flex-end}
-.ib-b{max-width:min(72%,560px);padding:7px 10px 5px;border-radius:12px;background:#fff;box-shadow:0 1px 1px #0000001a;overflow-wrap:anywhere}
+.ib-b{max-width:min(72%,560px);padding:7px 10px 5px;border-radius:12px;background:#fff;box-shadow:0 1px 1px #0000001a;overflow-wrap:anywhere;transition:background-color .16s ease,box-shadow .16s ease}
 .ib-m.out .ib-b{background:#d9fdd3;border-top-right-radius:4px}
 .ib-m.in .ib-b{border-top-left-radius:4px}
 .ib-b:after{content:'';display:block;clear:both}
@@ -10412,6 +10412,7 @@ body[data-page=inbox] .top{display:none}
 .ib-crow{display:flex;gap:8px;flex-wrap:wrap}
 .ib-b{position:relative}
 .ib-m.hasrx{margin-bottom:16px}
+@media(prefers-reduced-motion:reduce){.ib-msgs{scroll-behavior:auto}.ib-b{transition:none}}
 .ib-rx{position:absolute;left:8px;bottom:-13px;background:#fff;border-radius:12px;padding:0 6px;font-size:14px;line-height:21px;box-shadow:0 1px 3px #0000004d;display:inline-flex;gap:3px}
 .ib-m.out .ib-rx{left:auto;right:8px}
 .ib-emo{background:#fff;border:1px solid #e5e7eb;border-radius:10px;margin-bottom:8px;overflow:hidden}
