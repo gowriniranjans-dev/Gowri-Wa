@@ -12718,8 +12718,8 @@ async function ibGalleryLoad(cid){
       var vers=Array.isArray(x.versions)&&x.versions.length?x.versions:null;
       var dlBase=pvcName+(heldRows.length>1?('_'+(i+1)):'');
       var dlLinks=(vers&&vers.length>1)
-        ? vers.map(function(v,vi){var vu=galVerUrl(x,v);return '<a href="'+vu+'" download="'+dlBase+'_edit'+(vi+1)+'.png" onclick="aiImgMarkDownloaded('+x.id+',\\\'edited\\\')" style="font-size:12px;font-weight:700">&#11015; Download Edit '+(vi+1)+'</a>'}).join(' &middot; ')
-        : ('<a href="'+eu+'" download="'+dlBase+'_edited.png" onclick="aiImgMarkDownloaded('+x.id+',\\\'edited\\\')" style="font-size:12px;font-weight:700">&#11015; Download edited</a>');
+        ? vers.map(function(v,vi){var vu=galVerUrl(x,v);return '<a href="'+galDownloadUrl(vu)+'" download="'+dlBase+'_edit'+(vi+1)+'.png" onclick="aiImgMarkDownloaded('+x.id+',\\\'edited\\\')" style="font-size:12px;font-weight:700">&#11015; Download Edit '+(vi+1)+'</a>'}).join(' &middot; ')
+        : ('<a href="'+galDownloadUrl(eu)+'" download="'+dlBase+'_edited.png" onclick="aiImgMarkDownloaded('+x.id+',\\\'edited\\\')" style="font-size:12px;font-weight:700">&#11015; Download edited</a>');
       PROMPT_CACHE[x.id]=x.used_prompt||'';
       return '<div style="border:2px solid #fbbf24;background:#fffbeb;border-radius:8px;padding:6px;margin-bottom:6px">'+
         '<div style="font-size:11px;font-weight:600;color:#92400e;margin-bottom:4px">Edit finished - ready to download or send</div>'+
@@ -12747,8 +12747,8 @@ async function ibGalleryLoad(cid){
       var hasReEdit=x.first_edited_r2_key&&x.edited_r2_key&&x.first_edited_r2_key!==x.edited_r2_key;
       var dlBase=pvcName+(rows.length>1?('_'+(i+1)):'');
       var dlLinks=(vers&&vers.length>1)
-        ? vers.map(function(v,vi){var vu=galVerUrl(x,v);return '<a href="'+vu+'" download="'+dlBase+'_edit'+(vi+1)+'.png" onclick="aiImgMarkDownloaded('+x.id+',\\\'edited\\\')" style="font-size:12px;font-weight:700">&#11015; Download Edit '+(vi+1)+'</a>'}).join(' &middot; ')
-        : ('<a href="'+eUrl+'" download="'+dlBase+(hasReEdit?'_re-edited':'_edited')+'.png" onclick="aiImgMarkDownloaded('+x.id+',\\\'edited\\\')" style="font-size:12px;font-weight:700">&#11015; Download '+(hasReEdit?'re-edited':'edited')+'</a>'+(hasReEdit?(' &middot; <a href="'+fUrl+'" download="'+dlBase+'_1st_edit.png" onclick="aiImgMarkDownloaded('+x.id+',\\\'edited\\\')" style="font-size:11px">Download 1st edit</a>'):''));
+        ? vers.map(function(v,vi){var vu=galVerUrl(x,v);return '<a href="'+galDownloadUrl(vu)+'" download="'+dlBase+'_edit'+(vi+1)+'.png" onclick="aiImgMarkDownloaded('+x.id+',\\\'edited\\\')" style="font-size:12px;font-weight:700">&#11015; Download Edit '+(vi+1)+'</a>'}).join(' &middot; ')
+        : ('<a href="'+galDownloadUrl(eUrl)+'" download="'+dlBase+(hasReEdit?'_re-edited':'_edited')+'.png" onclick="aiImgMarkDownloaded('+x.id+',\\\'edited\\\')" style="font-size:12px;font-weight:700">&#11015; Download '+(hasReEdit?'re-edited':'edited')+'</a>'+(hasReEdit?(' &middot; <a href="'+galDownloadUrl(fUrl)+'" download="'+dlBase+'_1st_edit.png" onclick="aiImgMarkDownloaded('+x.id+',\\\'edited\\\')" style="font-size:11px">Download 1st edit</a>'):''));
       PROMPT_CACHE[x.id]=x.used_prompt||'';
       return '<div style="border:1px solid #bbf7d0;background:#f0fdf4;border-radius:8px;padding:6px;margin-bottom:6px">'+
         '<div style="display:flex;gap:8px;align-items:flex-start">'+
@@ -12767,7 +12767,7 @@ async function ibGalleryLoad(cid){
       return '<div style="border:1px solid #ddd6fe;background:#faf5ff;border-radius:8px;padding:6px;margin-bottom:6px"><div style="display:flex;gap:8px;align-items:flex-start">'+
         galImgTag(du,'width:56px;height:56px;object-fit:cover;border-radius:6px;cursor:pointer;background:#f1f5f9','imgPreview(this.dataset.u,\\\'Custom design\\\')')+
         '<div><div class="muted" style="font-size:10px">'+new Date(x.created_at*1000).toLocaleString()+' &middot; <b style="color:#6d28d9">Custom design</b></div>'+
-        '<div style="margin-top:4px"><a href="'+du+'" download="'+dn+'" onclick="aiImgMarkDownloaded('+x.id+',\\\'original\\\')" style="font-size:11px;font-weight:600">&#11015; Download design</a>'+(x.downloaded_orig_at?' <span style="font-size:10px;color:#16a34a;font-weight:700">&#10003; Downloaded</span>':'')+'</div></div></div></div>';
+        '<div style="margin-top:4px"><a href="'+galDownloadUrl(du)+'" download="'+dn+'" onclick="aiImgMarkDownloaded('+x.id+',\\\'original\\\')" style="font-size:11px;font-weight:600">&#11015; Download design</a>'+(x.downloaded_orig_at?' <span style="font-size:10px;color:#16a34a;font-weight:700">&#10003; Downloaded</span>':'')+'</div></div></div></div>';
     }).join('');
     box.innerHTML=saveBar+heldHtml+edHtml+dHtml;
     galFillThumbs(box);
@@ -14886,13 +14886,14 @@ function galVerBox(x,verId,src,dlName,promptText){
   var tag=verId?('&data-ver='+verId):'';
   return '<div style="border:1px solid #fde68a;border-radius:6px;padding:6px;min-width:150px" data-ver="'+(verId||'')+'">'+
     galImgTag(src,'width:140px;max-width:100%;border-radius:6px;cursor:pointer;min-height:90px;background:#f1f5f9','imgPreview(this.dataset.u,\\\'Edited\\\')')+
-    '<div style="margin-top:4px"><a href="'+src+'" download="'+esc(dlName)+'" style="font-size:11px;font-weight:600">&#11015; Download</a></div>'+
+    '<div style="margin-top:4px"><a href="'+galDownloadUrl(src)+'" download="'+esc(dlName)+'" style="font-size:11px;font-weight:600">&#11015; Download</a></div>'+
     '<div style="margin-top:4px;display:flex;gap:4px;flex-wrap:wrap">'+
     '<button data-id="'+x.id+'" data-vid="'+(verId||'')+'" onclick="galHeldAct(this,\\'send-held\\')" style="font-size:11px;padding:4px 7px;background:#dcfce7;color:#166534;border:1px solid #86efac">Send to Customer</button>'+
     '<button data-id="'+x.id+'" data-vid="'+(verId||'')+'" onclick="pvSchedHeld(this)" title="Send at a date and time you pick" style="font-size:11px;padding:4px 8px;background:#e0f2fe;color:#075985;border:1px solid #7dd3fc">&#9200; Schedule</button>'+
     (verId?('<button data-vid="'+verId+'" onclick="galVerDelete(this)" style="font-size:11px;padding:4px 7px;background:#fee2e2;color:#b91c1c;border:1px solid #fca5a5">Delete</button>'):'')+
     '</div></div>';
 }
+function galDownloadUrl(u){return pvDirectMediaUrl(u)||u}
 function galVerUrl(x,v){
   if(v&&v.id)return '/api/ai-image/version-media/'+v.id+'?v='+(v.created_at||x.updated_at||x.created_at);
   if(v&&v.url_type==='first_edited')return '/api/ai-image/media/'+x.id+'?type=first_edited&v='+(x.updated_at||x.created_at);
@@ -15220,9 +15221,9 @@ function galCustBodyHtml(k,g,head){
           var fName=(head.pvc_id||'photo')+'_1st_edit.png';
           var vers=Array.isArray(x.versions)&&x.versions.length?x.versions:null;
           var hasReEdit=x.first_edited_r2_key&&x.edited_r2_key&&x.first_edited_r2_key!==x.edited_r2_key;
-          var origBlock=x.r2_key?('<div>'+galImgTag(oUrl,'width:90px;height:90px;object-fit:cover;border-radius:6px;cursor:pointer;background:#f1f5f9','imgPreview(this.dataset.u,\\\'Original\\\')')+'<div style="margin-top:4px"><a href="'+oUrl+'" download="'+oName+'" onclick="aiImgMarkDownloaded('+x.id+',\\'original\\')" style="font-size:11px">Download original</a>'+(x.downloaded_orig_at?'<div style="font-size:10px;color:#16a34a;font-weight:700">&#10003; Downloaded</div>':'')+'</div></div>'):'<div class="muted" style="font-size:11px;align-self:center">Original deleted</div>';
-          var editBlock=(vers&&vers.length>1)?('<div style="display:flex;gap:8px;flex-wrap:wrap">'+vers.map(function(v,vi){var vu=galVerUrl(x,v);var vn=(head.pvc_id||'photo')+'_edit'+(vi+1)+'.png';return '<div>'+galImgTag(vu,'width:90px;height:90px;object-fit:cover;border-radius:6px;cursor:pointer;background:#f1f5f9','imgPreview(this.dataset.u,\\\'Edit '+(vi+1)+'\\\')')+'<div style="margin-top:4px"><a href="'+vu+'" download="'+vn+'" onclick="aiImgMarkDownloaded('+x.id+',\\'edited\\')" style="font-size:11px">Download Edit '+(vi+1)+'</a>'+(vi===vers.length-1&&x.downloaded_edit_at?'<div style="font-size:10px;color:#16a34a;font-weight:700">&#10003; Downloaded</div>':'')+'</div></div>'}).join('')+'</div>')
-            :(x.edited_r2_key?('<div>'+galImgTag(eUrl,'width:90px;height:90px;object-fit:cover;border-radius:6px;cursor:pointer;background:#f1f5f9','imgPreview(this.dataset.u,\\\'Edited\\\')')+'<div style="margin-top:4px"><a href="'+eUrl+'" download="'+eName+'" onclick="aiImgMarkDownloaded('+x.id+',\\'edited\\')" style="font-size:11px">Download '+(hasReEdit?'re-edited':'edited')+'</a>'+(x.downloaded_edit_at?'<div style="font-size:10px;color:#16a34a;font-weight:700">&#10003; Downloaded</div>':'')+'</div>'+(hasReEdit?('<div style="margin-top:2px"><a href="'+fUrl+'" download="'+fName+'" onclick="aiImgMarkDownloaded('+x.id+',\\'edited\\')" style="font-size:11px">Download 1st edit</a></div>'):'')+'</div>'):'<div class="muted" style="font-size:11px;align-self:center">No edited photo</div>');
+          var origBlock=x.r2_key?('<div>'+galImgTag(oUrl,'width:90px;height:90px;object-fit:cover;border-radius:6px;cursor:pointer;background:#f1f5f9','imgPreview(this.dataset.u,\\\'Original\\\')')+'<div style="margin-top:4px"><a href="'+galDownloadUrl(oUrl)+'" download="'+oName+'" onclick="aiImgMarkDownloaded('+x.id+',\\'original\\')" style="font-size:11px">Download original</a>'+(x.downloaded_orig_at?'<div style="font-size:10px;color:#16a34a;font-weight:700">&#10003; Downloaded</div>':'')+'</div></div>'):'<div class="muted" style="font-size:11px;align-self:center">Original deleted</div>';
+          var editBlock=(vers&&vers.length>1)?('<div style="display:flex;gap:8px;flex-wrap:wrap">'+vers.map(function(v,vi){var vu=galVerUrl(x,v);var vn=(head.pvc_id||'photo')+'_edit'+(vi+1)+'.png';return '<div>'+galImgTag(vu,'width:90px;height:90px;object-fit:cover;border-radius:6px;cursor:pointer;background:#f1f5f9','imgPreview(this.dataset.u,\\\'Edit '+(vi+1)+'\\\')')+'<div style="margin-top:4px"><a href="'+galDownloadUrl(vu)+'" download="'+vn+'" onclick="aiImgMarkDownloaded('+x.id+',\\'edited\\')" style="font-size:11px">Download Edit '+(vi+1)+'</a>'+(vi===vers.length-1&&x.downloaded_edit_at?'<div style="font-size:10px;color:#16a34a;font-weight:700">&#10003; Downloaded</div>':'')+'</div></div>'}).join('')+'</div>')
+            :(x.edited_r2_key?('<div>'+galImgTag(eUrl,'width:90px;height:90px;object-fit:cover;border-radius:6px;cursor:pointer;background:#f1f5f9','imgPreview(this.dataset.u,\\\'Edited\\\')')+'<div style="margin-top:4px"><a href="'+galDownloadUrl(eUrl)+'" download="'+eName+'" onclick="aiImgMarkDownloaded('+x.id+',\\'edited\\')" style="font-size:11px">Download '+(hasReEdit?'re-edited':'edited')+'</a>'+(x.downloaded_edit_at?'<div style="font-size:10px;color:#16a34a;font-weight:700">&#10003; Downloaded</div>':'')+'</div>'+(hasReEdit?('<div style="margin-top:2px"><a href="'+galDownloadUrl(fUrl)+'" download="'+fName+'" onclick="aiImgMarkDownloaded('+x.id+',\\'edited\\')" style="font-size:11px">Download 1st edit</a></div>'):'')+'</div>'):'<div class="muted" style="font-size:11px;align-self:center">No edited photo</div>');
           var editedTag=isD?'<span style="background:#ede9fe;color:#6d28d9;border:1px solid #c4b5fd;border-radius:6px;padding:1px 7px;font-size:10px;font-weight:600;margin-left:6px">Design</span>':x.edited_r2_key?'<span style="background:#dcfce7;color:#166534;border:1px solid #86efac;border-radius:6px;padding:1px 7px;font-size:10px;font-weight:600;margin-left:6px">Edited</span>':'<span style="background:#fef3c7;color:#92400e;border:1px solid #fde68a;border-radius:6px;padding:1px 7px;font-size:10px;font-weight:600;margin-left:6px">Not Edited</span>';
           var statusLabel=isD?'Custom design':x.status==='approved'?'Edit':(x.status==='pending'?'Pending':(x.status==='failed'?'Failed':x.status));
           PROMPT_CACHE[x.id]=x.used_prompt||'';
@@ -25429,7 +25430,7 @@ function stuLoadPhotos(){
     ed.forEach(function(e){if(e&&e.key)STU_PH.push({key:e.key,url:'/media/'+encodeURI(e.key),ts:e.ts,edited:true})});
     STU_LOADED=true;
     stuEl('stuInfo').textContent='('+STU_PH.length+')';
-    if(CUR)stuAutoFill();
+    if(CUR&&!STU_RESTORE)stuAutoFill();
     stuRenderStrip();
     var st=stuEl('stuStrip');if(st)st.scrollLeft=st.scrollWidth;
   }).catch(function(e){stuMsg(e.message||'Could not load photos',true)});
@@ -26117,7 +26118,7 @@ function stuSavedOpen(i){
   STU_SH=stuShMigrate(D.shade);stuShUi();
   if(D.font_name){stuRegFont(D.font_name,function(key){var sel=stuEl('stuFont');stuFontOptions(sel);sel.value=key;stuFontApply()})}
   try{stuCalSync()}catch(e){}
-  STU_RESTORE=null;draw();
+  draw();
   stuMsg('Saved design opened. You can change anything and send.');
   var rtry=0;
   function stuRetryPlace(){
@@ -26125,7 +26126,7 @@ function stuSavedOpen(i){
     if(!CUR||String(CUR.id)!==String(D.tpl))return;
     var miss=Object.keys(D.slots||{}).filter(function(id){return !(PH[id]&&PH[id].hasPhoto)});
     if(miss.length&&rtry<=4){miss.forEach(function(id){var q=D.slots[id];stuPlace(id,q.url,q)});setTimeout(stuRetryPlace,2500)}
-    else draw();
+    else{STU_RESTORE=null;draw()}
   }
   setTimeout(stuRetryPlace,2500);
 }
