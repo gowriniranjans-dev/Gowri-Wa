@@ -231,6 +231,7 @@ CREATE TABLE IF NOT EXISTS image_edit_approvals (
   wa_message_id TEXT,
   r2_key TEXT NOT NULL,
   mime_type TEXT,
+  file_name TEXT,
   status TEXT NOT NULL DEFAULT 'pending',
   edited_r2_key TEXT,
   error_message TEXT,
@@ -900,6 +901,7 @@ async function init(env) {
     if (!iac.some(c => c.name === "gallery_cleared_at")) await env.DB.prepare("ALTER TABLE image_edit_approvals ADD COLUMN gallery_cleared_at INTEGER").run();
     if (!iac.some(c => c.name === "first_edited_r2_key")) await env.DB.prepare("ALTER TABLE image_edit_approvals ADD COLUMN first_edited_r2_key TEXT").run();
     if (!iac.some(c => c.name === "cmb_count")) await env.DB.prepare("ALTER TABLE image_edit_approvals ADD COLUMN cmb_count INTEGER").run();
+    if (!iac.some(c => c.name === "file_name")) await env.DB.prepare("ALTER TABLE image_edit_approvals ADD COLUMN file_name TEXT").run();
   } catch (e) {
     console.log("MIGRATION_NOTE_AIIMG_DL " + String((e && e.message) || e));
   }
@@ -4877,6 +4879,17 @@ const UPLOAD_TYPES = {
   "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx"
 };
 
+function mediaDownloadHeaders(request, key) {
+  const u = new URL(request.url);
+  if (u.searchParams.get("dl") !== "1") return {};
+  const ext = (/\.([A-Za-z0-9]+)$/.exec(key) || [])[1] || "bin";
+  const raw = String(u.searchParams.get("name") || "").replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 120);
+  let name = raw || ("download_" + key.split("/").pop());
+  if (ext === "jpg" || ext === "png") name = name.replace(/\.[A-Za-z0-9]{2,4}$/, "." + ext);
+  if (!/\.[A-Za-z0-9]{2,4}$/.test(name)) name += "." + ext;
+  return { "content-disposition": 'attachment; filename="' + name + '"', "cache-control": "private, max-age=0" };
+}
+
 async function mediaAccess(request, env, key) {
   if (key.startsWith("pub/")) {
     const k = key.slice(4);
@@ -4907,7 +4920,7 @@ async function mediaAccess(request, env, key) {
     return json({ key: r2key, url: u.origin + "/media/pub/" + r2key, name, type: mime, size: data.byteLength });
   }
   if (!env.MEDIA) return new Response("Media storage is not connected yet", { status: 404 });
-  return await r2StreamResponse(request, env, key);
+  return await r2StreamResponse(request, env, key, "application/octet-stream", mediaDownloadHeaders(request, key));
 }
 
 async function r2StreamResponse(request, env, key, fallbackMime = "application/octet-stream", extraHeaders = {}) {
@@ -5324,10 +5337,10 @@ async function api(request, env, ctx) {
     const cid = Number(url.searchParams.get("customer_id")) || 0;
     const rows = cid
       ? ((await env.DB.prepare(
-          "SELECT a.id,a.conversation_id,a.customer_id,a.r2_key,a.edited_r2_key,a.mime_type,a.status,a.created_at,a.updated_at,a.used_prompt,c.pvc_id,c.name,c.mobile FROM image_edit_approvals a INDEXED BY idx_img_approvals_cust_st JOIN customers c ON c.id=a.customer_id WHERE a.customer_id=? AND a.status IN ('pending','held') ORDER BY a.created_at DESC LIMIT 60"
+          "SELECT a.id,a.conversation_id,a.customer_id,a.r2_key,a.edited_r2_key,a.mime_type,a.status,a.created_at,a.updated_at,a.used_prompt,a.file_name,c.pvc_id,c.name,c.mobile FROM image_edit_approvals a INDEXED BY idx_img_approvals_cust_st JOIN customers c ON c.id=a.customer_id WHERE a.customer_id=? AND a.status IN ('pending','held') ORDER BY a.created_at DESC LIMIT 60"
         ).bind(cid).all()).results || [])
       : ((await env.DB.prepare(
-          "SELECT a.id,a.conversation_id,a.customer_id,a.r2_key,a.edited_r2_key,a.mime_type,a.status,a.created_at,a.updated_at,a.used_prompt,c.pvc_id,c.name,c.mobile FROM image_edit_approvals a INDEXED BY idx_img_approvals_status JOIN customers c ON c.id=a.customer_id WHERE a.status IN ('pending','held') ORDER BY a.created_at DESC LIMIT 100"
+          "SELECT a.id,a.conversation_id,a.customer_id,a.r2_key,a.edited_r2_key,a.mime_type,a.status,a.created_at,a.updated_at,a.used_prompt,a.file_name,c.pvc_id,c.name,c.mobile FROM image_edit_approvals a INDEXED BY idx_img_approvals_status JOIN customers c ON c.id=a.customer_id WHERE a.status IN ('pending','held') ORDER BY a.created_at DESC LIMIT 100"
         ).all()).results || []);
     return json(rows);
   }
@@ -5379,9 +5392,9 @@ async function api(request, env, ctx) {
     const mime = wantType === "original" ? (row.mime_type || "application/octet-stream") : (/\.jpe?g$/i.test(key) ? "image/jpeg" : "image/png");
     let body = o.body;
     if (isDownload) {
-      const rawName = String(url.searchParams.get("name") || "").replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 80);
+      const rawName = String(url.searchParams.get("name") || "").replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 120);
       const ext = mime === "image/jpeg" ? ".jpg" : (mime === "image/png" ? ".png" : "");
-      const fname = rawName ? (/\.[A-Za-z0-9]{2,4}$/.test(rawName) ? rawName : rawName + ext) : ("photo_" + id + ext);
+      const fname = rawName ? (ext ? rawName.replace(/\.[A-Za-z0-9]{2,4}$/, "") + ext : rawName) : ("photo_" + id + ext);
       return new Response(body, { headers: { "content-type": mime, "content-disposition": 'attachment; filename="' + fname + '"', "cache-control": "private, max-age=0" } });
     }
     if (!isThumb && wantType !== "original") body = await aiEditedBodyOnce(env, key, o, mime);
@@ -5407,9 +5420,9 @@ async function api(request, env, ctx) {
     const mime = /\.jpe?g$/i.test(v.r2_key) ? "image/jpeg" : "image/png";
     let b = o.body;
     if (isDownload) {
-      const rawName = String(url.searchParams.get("name") || "").replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 80);
+      const rawName = String(url.searchParams.get("name") || "").replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 120);
       const ext = mime === "image/jpeg" ? ".jpg" : (mime === "image/png" ? ".png" : "");
-      const fname = rawName ? (/\.[A-Za-z0-9]{2,4}$/.test(rawName) ? rawName : rawName + ext) : ("edit_" + vid + ext);
+      const fname = rawName ? (ext ? rawName.replace(/\.[A-Za-z0-9]{2,4}$/, "") + ext : rawName) : ("edit_" + vid + ext);
       return new Response(b, { headers: { "content-type": mime, "content-disposition": 'attachment; filename="' + fname + '"', "cache-control": "private, max-age=0" } });
     }
     if (!isThumb) b = await aiEditedBodyOnce(env, v.r2_key, o, mime);
@@ -5536,10 +5549,10 @@ async function api(request, env, ctx) {
     const heldSql = url.searchParams.get("held") === "1" ? "" : "AND a.status<>'held' ";
     const [rowsRes, drowsRes, s] = await Promise.all([
       env.DB.prepare(
-        "SELECT a.id,a.conversation_id,a.customer_id,a.r2_key,a.edited_r2_key,a.first_edited_r2_key,a.mime_type,a.status,a.created_at,a.updated_at,a.downloaded_orig_at,a.downloaded_edit_at,a.used_prompt,c.pvc_id,c.name,c.mobile FROM image_edit_approvals a JOIN customers c ON c.id=a.customer_id WHERE ((a.r2_key IS NOT NULL AND a.r2_key<>'') OR (a.edited_r2_key IS NOT NULL AND a.edited_r2_key<>'')) AND a.gallery_cleared_at IS NULL " + heldSql + custFilterSql + "ORDER BY c.pvc_id DESC,a.created_at DESC LIMIT 500"
+        "SELECT a.id,a.conversation_id,a.customer_id,a.r2_key,a.edited_r2_key,a.first_edited_r2_key,a.mime_type,a.status,a.created_at,a.updated_at,a.downloaded_orig_at,a.downloaded_edit_at,a.used_prompt,a.file_name,c.pvc_id,c.name,c.mobile FROM image_edit_approvals a JOIN customers c ON c.id=a.customer_id WHERE ((a.r2_key IS NOT NULL AND a.r2_key<>'') OR (a.edited_r2_key IS NOT NULL AND a.edited_r2_key<>'')) AND a.gallery_cleared_at IS NULL " + heldSql + custFilterSql + "ORDER BY c.pvc_id DESC,a.created_at DESC LIMIT 500"
       ).all(),
       env.DB.prepare(
-        "SELECT a.id,a.conversation_id,a.customer_id,a.r2_key,a.edited_r2_key,a.first_edited_r2_key,a.mime_type,a.status,a.created_at,a.updated_at,a.downloaded_orig_at,a.downloaded_edit_at,a.used_prompt,c.pvc_id,c.name,c.mobile FROM image_edit_approvals a JOIN customers c ON c.id=a.customer_id WHERE a.status='design' AND a.r2_key IS NOT NULL AND a.r2_key<>'' AND a.gallery_cleared_at IS NULL " + custFilterSql + "ORDER BY a.created_at DESC LIMIT 300"
+        "SELECT a.id,a.conversation_id,a.customer_id,a.r2_key,a.edited_r2_key,a.first_edited_r2_key,a.mime_type,a.status,a.created_at,a.updated_at,a.downloaded_orig_at,a.downloaded_edit_at,a.used_prompt,a.file_name,c.pvc_id,c.name,c.mobile FROM image_edit_approvals a JOIN customers c ON c.id=a.customer_id WHERE a.status='design' AND a.r2_key IS NOT NULL AND a.r2_key<>'' AND a.gallery_cleared_at IS NULL " + custFilterSql + "ORDER BY a.created_at DESC LIMIT 300"
       ).all().catch(e => { console.log("GALLERY_DESIGN_LIST_ERROR " + String((e && e.message) || e)); return { results: [] }; }),
       env.DB.prepare("SELECT auto_delete_downloads FROM ai_image_settings WHERE id=1").first().catch(() => null)
     ]);
@@ -7736,15 +7749,46 @@ async function api(request, env, ctx) {
     let slist = [];
     try { slist = JSON.parse((srow && srow.v) || "[]"); } catch (e) {}
     if (!Array.isArray(slist)) slist = [];
+    let savedDesign = null;
     if (request.method === "POST") {
       if (sd.remove) slist = slist.filter(x => x.id !== sd.remove);
       else {
         const dd = sd.data;
         if (!dd || typeof dd !== "object" || !dd.tpl) return json({ error: "Invalid design" }, 400);
         const ik = String(sd.image_key || "");
-        slist.unshift({ id: "d" + Date.now().toString(36), name: String(sd.name || "Design").slice(0, 80), data: dd, at: Math.floor(Date.now() / 1000), key: /^flow-assets\/[A-Za-z0-9._-]+$/.test(ik) ? ik : "" });
-        if (/^flow-assets\/[A-Za-z0-9._-]+$/.test(ik)) {
-          try { const gc = await env.DB.prepare("SELECT customer_id FROM conversations WHERE id=?").bind(Number(sconv)).first(); if (gc && gc.customer_id) await galleryAddDesign(env, Number(sconv), gc.customer_id, ik, now()); } catch (e) { console.log("STUDIO_GALLERY_ERROR " + String((e && e.message) || e)); }
+        if (!/^flow-assets\/[A-Za-z0-9._-]+$/.test(ik)) return json({ error: "Backup image is required. Please save the design again with JPG or PNG." }, 400);
+        if (!env.MEDIA || !(await env.MEDIA.head(ik).catch(() => null))) return json({ error: "Backup image was not found. Please upload it again." }, 400);
+        const ext = /\.png$/i.test(ik) ? "png" : "jpg";
+        const mime = ext === "png" ? "image/png" : "image/jpeg";
+        const ts = Math.floor(Date.now() / 1000);
+        const id = "d" + Date.now().toString(36) + crypto.randomUUID().slice(0, 6);
+        let gc = null;
+        try { gc = await env.DB.prepare("SELECT customer_id,u.pvc_id FROM conversations c JOIN customers u ON u.id=c.customer_id WHERE c.id=?").bind(Number(sconv)).first(); } catch (e) {}
+        const pvc = String((gc && gc.pvc_id) || "PVC").replace(/[^A-Za-z0-9]+/g, "_").replace(/^_+|_+$/g, "") || "PVC";
+        const reeditOf = String(sd.reedit_of || "");
+        const source = reeditOf ? slist.find(x => x && (x.id === reeditOf || x.key === reeditOf)) : null;
+        const root = source ? (source.reedit_of || source.id) : (reeditOf || "");
+        let version = 1;
+        if (root) {
+          version = slist.reduce((m, x) => {
+            if (!x) return m;
+            const xr = x.reedit_of || x.id;
+            return (xr === root || x.id === root) ? Math.max(m, Number(x.version) || 1) : m;
+          }, 1) + 1;
+        }
+        const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "_").slice(0, 15);
+        const base = (pvc + "_frame-design").slice(0, 48);
+        let fileName = base + "_" + stamp + (root ? "_reedit_" + version : "") + "_" + crypto.randomUUID().slice(0, 4) + "." + ext;
+        while (slist.some(x => x && x.file_name === fileName)) fileName = base + "_" + stamp + (root ? "_reedit_" + version : "") + "_" + crypto.randomUUID().slice(0, 6) + "." + ext;
+        const item = { id, name: String(sd.name || "Design").slice(0, 80), data: dd, at: ts, key: ik, file_name: fileName, mime, reedit_of: source ? source.id : reeditOf, version };
+        try {
+          const head = await env.MEDIA.head(ik);
+          await env.DB.prepare("INSERT INTO media(r2_key,original_name,mime_type,size,category,created_at) VALUES(?,?,?,?,?,?) ON CONFLICT(r2_key) DO UPDATE SET original_name=excluded.original_name,mime_type=excluded.mime_type").bind(ik, fileName, mime, (head && head.size) || 0, "studio-design", now()).run();
+        } catch (e) { console.log("STUDIO_MEDIA_NAME_ERROR " + String((e && e.message) || e)); }
+        slist.unshift(item);
+        savedDesign = item;
+        if (gc && gc.customer_id) {
+          try { await galleryAddDesign(env, Number(sconv), gc.customer_id, ik, now(), fileName); } catch (e) { console.log("STUDIO_GALLERY_ERROR " + String((e && e.message) || e)); }
         }
         slist = slist.slice(0, 20);
       }
@@ -7757,7 +7801,7 @@ async function api(request, env, ctx) {
       try { const ci = await env.DB.prepare("SELECT u.pvc_id,u.name FROM conversations c JOIN customers u ON u.id=c.customer_id WHERE c.id=?").bind(Number(sconv)).first(); pvc = String((ci && ci.pvc_id) || ""); cname = String((ci && ci.name) || ""); } catch (e) {}
       return json({ list: slist, pvc, cname });
     }
-    return json(request.method === "POST" ? { ok: true, list: slist } : slist);
+    return json(request.method === "POST" ? { ok: true, list: slist, design: savedDesign } : slist);
   }
   if (path === "/api/studio/fonts") {
     const frow = await env.DB.prepare("SELECT v FROM agent_cfg WHERE k='studio_fonts'").first();
@@ -12798,7 +12842,7 @@ async function ibGalleryLoad(cid){
     }).join('');
     var dHtml=dRows.map(function(x,i){
       var du='/api/ai-image/media/'+x.id+'?v='+(x.updated_at||x.created_at);
-      var dn=pvcName+'_design'+(dRows.length>1?('_'+(i+1)):'')+'.jpg';
+      var dn=galDesignFileName(x,{pvc_id:pvcName});
       return '<div style="border:1px solid #ddd6fe;background:#faf5ff;border-radius:8px;padding:6px;margin-bottom:6px"><div style="display:flex;gap:8px;align-items:flex-start">'+
         galImgTag(du,'width:56px;height:56px;object-fit:cover;border-radius:6px;cursor:pointer;background:#f1f5f9','imgPreview(this.dataset.u,\\\'Custom design\\\')')+
         '<div><div class="muted" style="font-size:10px">'+new Date(x.created_at*1000).toLocaleString()+' &middot; <b style="color:#6d28d9">Custom design</b></div>'+
@@ -14939,6 +14983,11 @@ function galVerBox(x,verId,src,dlName,promptText){
     '</div></div>';
 }
 function galDownloadUrl(u){return pvDirectMediaUrl(u)||u}
+function galFileExt(x,fb){return galZipExt((x&&x.mime_type)||(x&&x.r2_key)||'',fb||'jpg')}
+function galDesignFileName(x,head){
+  if(x&&x.file_name)return String(x.file_name).replace(/[^A-Za-z0-9._-]+/g,'_');
+  return String((head&&head.pvc_id)||'photo')+'_design_'+String((x&&x.id)||'x')+'.'+galFileExt(x,'jpg');
+}
 function galVerUrl(x,v){
   if(v&&v.id)return '/api/ai-image/version-media/'+v.id+'?v='+(v.created_at||x.updated_at||x.created_at);
   if(v&&v.url_type==='first_edited')return '/api/ai-image/media/'+x.id+'?type=first_edited&v='+(x.updated_at||x.created_at);
@@ -15261,7 +15310,7 @@ function galCustBodyHtml(k,g,head){
           var oUrl='/api/ai-image/media/'+x.id+'?v='+(x.updated_at||x.created_at);
           var eUrl='/api/ai-image/media/'+x.id+'?type=edited&v='+(x.updated_at||x.created_at);
           var fUrl='/api/ai-image/media/'+x.id+'?type=first_edited&v='+(x.updated_at||x.created_at);
-          var oName=(head.pvc_id||'photo')+'_original.jpg';
+          var oName=isD?galDesignFileName(x,head):(head.pvc_id||'photo')+'_original.'+galFileExt(x,'jpg');
           var eName=(head.pvc_id||'photo')+'_edited.png';
           var fName=(head.pvc_id||'photo')+'_1st_edit.png';
           var vers=Array.isArray(x.versions)&&x.versions.length?x.versions:null;
@@ -15413,8 +15462,10 @@ async function galDownloadZip(custId,btn){
     var folder=cid?'':(rawPvc+'/');
     var base=folder+rawPvc+'_'+idx;
     if(x.r2_key){
-      if(x.status==='design')tasks.push({url:'/api/ai-image/media/'+x.id+'?v='+(x.updated_at||x.created_at),name:base+'_design',fb:'jpg',id:x.id,kind:''});
-      else tasks.push({url:'/api/ai-image/media/'+x.id+'?v='+(x.updated_at||x.created_at),name:base+'_original',fb:'jpg',id:x.id,kind:'original'});
+      if(x.status==='design'){
+        var designName=galDesignFileName(x,{pvc_id:rawPvc}).replace(new RegExp('[.][A-Za-z0-9]{2,4}$'),'');
+        tasks.push({url:'/api/ai-image/media/'+x.id+'?v='+(x.updated_at||x.created_at),name:folder+designName,fb:galFileExt(x,'jpg'),id:x.id,kind:''});
+      }else tasks.push({url:'/api/ai-image/media/'+x.id+'?v='+(x.updated_at||x.created_at),name:base+'_original',fb:galFileExt(x,'jpg'),id:x.id,kind:'original'});
     }
     if(Array.isArray(x.versions)&&x.versions.length){
       x.versions.forEach(function(v,vi){
@@ -17034,17 +17085,22 @@ function pvfPromptFolderRetry(onRetry,onFallback){
   };
   document.getElementById('pvfPermDl').onclick=function(){d.remove();onFallback()};
 }
-async function pvfWrite(root,blob,pvc,kind,ext,cod){
+async function pvfWrite(root,blob,pvc,kind,ext,cod,preferredName){
   var fdn=pvc+(cod?'_COD'+cod:'');
   fdn=fdn.split('').filter(function(ch){return '/:*?<>|"'.indexOf(ch)<0&&ch.charCodeAt(0)!==92}).join('');
   var d1=await root.getDirectoryHandle(fdn,{create:true});
   var d2=d1;
-  var max=0,pre=pvc+(cod?'_COD'+cod:'')+'_'+kind+'_';
+  var max=0,pre=pvc+(cod?'_COD'+cod:'')+'_'+kind+'_',used={};
   for await(var e of d2.values()){
-    var nm=String(e.name||'');
+    var nm=String(e.name||'');used[nm]=true;
     if(nm.indexOf(pre)===0){var n=parseInt(nm.slice(pre.length),10);if(n>max)max=n}
   }
-  var fn=pre+(max+1)+'.'+ext;
+  var fn;
+  if(preferredName){
+    var clean=String(preferredName).split('').filter(function(ch){return '/:*?<>|"'.indexOf(ch)<0&&ch.charCodeAt(0)!==92}).join('').replace(new RegExp('[.][A-Za-z0-9]{2,4}$'),'');
+    var stem=clean||pre+(max+1);fn=stem+'.'+ext;
+    var suffix=2;while(used[fn]){fn=stem+'_'+suffix+'.'+ext;suffix++}
+  }else fn=pre+(max+1)+'.'+ext;
   var fh=await d2.getFileHandle(fn,{create:true});
   var w=await fh.createWritable();
   await w.write(blob);
@@ -17145,7 +17201,7 @@ function pvDirectMediaUrl(h){
   if(!key)return '';
   return '/media/'+String(key).split('/').map(encodeURIComponent).join('/');
 }
-async function pvfSaveUrl(url,pvc,kind,cod,rootP){
+async function pvfSaveUrl(url,pvc,kind,cod,rootP,fileName){
   try{
     var root=await (rootP||pvfRoot());
     if(!root)return false;
@@ -17155,7 +17211,7 @@ async function pvfSaveUrl(url,pvc,kind,cod,rootP){
     if(!r.ok)throw new Error('photo download failed ('+r.status+')');
     var b=await r.blob();
     window.__pvfStage='writing file';
-    var out=await pvfWrite(root,b,pvc,kind,pvfExt(b,'jpg'),cod);
+    var out=await pvfWrite(root,b,pvc,kind,pvfExt(b,'jpg'),cod,fileName);
     pvfToast('Saved: '+out);
     return true;
   }catch(e){
@@ -17166,7 +17222,7 @@ document.addEventListener('click',function(ev){
   var a=ev.target&&ev.target.closest?ev.target.closest('a[download]'):null;
   if(!a||a.getAttribute('data-pvf')==='1')return;
   var h=a.getAttribute('href')||'';
-  if(h.indexOf('/api/ai-image/media/')!==0&&h.indexOf('/api/ai-image/version-media/')!==0)return;
+  if(h.indexOf('/api/ai-image/media/')!==0&&h.indexOf('/api/ai-image/version-media/')!==0&&h.indexOf('/media/')!==0)return;
   var nm=a.getAttribute('download')||'';
   var pvc=pvfPvc(nm);
   if(!pvc)return;
@@ -17176,14 +17232,16 @@ document.addEventListener('click',function(ev){
   var rootP=useFolder?pvfRoot():null;
   if(rootP)rootP.catch(function(){});
   var kind=(h.indexOf('type=edited')>=0||h.indexOf('type=first_edited')>=0||h.indexOf('/version-media/')>=0)?'edited':'original';
-  var raw=h.split('&dl=1')[0].split('?dl=1')[0];
+  var raw=h.indexOf('/media/')===0?h.split('?')[0]:h.split('&dl=1')[0].split('?dl=1')[0];
   var saveUrl=pvDirectMediaUrl(raw)||raw;
   var oc=a.getAttribute('onclick')||'',aid=0,k1=oc.indexOf('aiImgMarkDownloaded(');
   if(k1>=0){aid=parseInt(oc.slice(k1+20),10)||0}
   var markKind=kind==='edited'?'edited':'original';
+
   pvfCodGate(pvc).then(function(g){
     if(!g.ok)return;
     var nm2=pvfInsCod(nm,g.cod);
+    var preferredName=/(design|reedit|frame)/i.test(nm)?nm2:'';
     var done=function(){
       pvfReadyToPrint(pvc);
       if(aid){try{aiImgMarkDownloaded(aid,markKind)}catch(e){}}
@@ -17219,7 +17277,7 @@ document.addEventListener('click',function(ev){
     };
     tmr=setTimeout(tick,20000);
     var runSave=function(rp){
-      pvfSaveUrl(saveUrl,pvc,kind,g.cod,rp).then(function(res){
+      pvfSaveUrl(saveUrl,pvc,kind,g.cod,rp,preferredName).then(function(res){
         if(settled)return;
         settled=true;clearTimeout(tmr);
         if(res===true){done();return}
@@ -17241,7 +17299,7 @@ document.addEventListener('click',function(ev){
   var a=ev.target&&ev.target.closest?ev.target.closest('a[download]'):null;
   if(!a)return;
   var h=a.getAttribute('href')||'';
-  if((h.indexOf('/api/ai-image/media/')!==0&&h.indexOf('/api/ai-image/version-media/')!==0)||h.indexOf('dl=1')>=0)return;
+  if(((h.indexOf('/api/ai-image/media/')!==0&&h.indexOf('/api/ai-image/version-media/')!==0)&&h.indexOf('/media/')!==0)||h.indexOf('dl=1')>=0)return;
   var dl=h+(h.indexOf('?')>=0?'&':'?')+'dl=1&name='+encodeURIComponent(a.getAttribute('download')||'');
   a.setAttribute('href',dl);
   /* Phones ignore the download attribute: open the attachment URL directly so the browser saves the file. */
@@ -24053,7 +24111,7 @@ body.stuwide #step2>#photoSlotBar{grid-column:2;grid-row:5}
     </div>
     <div class="stu-row"><input type="text" id="stuFontName" placeholder="Add Google font by name, e.g. Mukta Malar"><button type="button" class="secondary" onclick="stuAddFont()">Add font</button></div>
     <div id="stuMsg" class="muted" style="text-align:left"></div>
-    <div class="stu-row"><button type="button" class="secondary" onclick="stuSwapMode()">Swap two photos</button><button type="button" class="secondary" id="stuSaveBtn" onclick="stuSave()">Save design</button></div>
+    <div class="stu-row"><button type="button" class="secondary" onclick="stuSwapMode()">Swap two photos</button><button type="button" class="secondary" id="stuSaveBtn" onclick="stuSave()">Save design</button><select id="stuBackupFormat" title="Save and download the backup as JPG or PNG" style="width:auto;margin:0;padding:8px"><option value="image/jpeg">JPG backup</option><option value="image/png">PNG backup</option></select></div>
     <div id="stuSaved"></div>
     <div class="stu-row"><button type="button" id="stuSendBtn" onclick="stuSend()">Send to customer</button><button type="button" id="stuSchedBtn" class="secondary" onclick="stuSchedule()" title="Send at a date and time you pick">&#9200; Schedule</button><button type="button" id="stuWmBtn" class="secondary" onclick="stuWmToggle(this)">&#128167; Watermark: OFF</button><button type="button" class="secondary" onclick="stuDownload()">Download</button></div>
     <div class="stu-row" style="flex-wrap:wrap;align-items:center;gap:6px"><b style="font-size:12px">Print size</b><input type="number" id="stuPzW" step="any" style="width:72px" oninput="stuPzW()"> x <input type="number" id="stuPzH" step="any" style="width:72px" oninput="stuPzH()"><select id="stuPzU" onchange="stuPzU()"><option value="in">in</option><option value="cm">cm</option></select><input type="number" id="stuPzD" value="300" min="1" max="300" style="width:62px" oninput="stuPzD()"> ppi <button type="button" class="secondary" onclick="stuPzReset()">Auto</button></div>
@@ -24171,6 +24229,7 @@ function loadTemplates(){
 }
 
 function pickTemplate(i){
+  if(!STU_RESTORE)STU_REEDIT_SOURCE=null;
   CUR=TEMPLATES[i];
   if(CUR&&CUR.slots)CUR.slots=CUR.slots.filter(function(s){return s.id!=='xcal'}); // a calendar added in Frame Studio belongs to that one job only
   if(CUR&&CUR.slots)CUR.slots.forEach(function(s){if(s._bd0){s.border_w=s._bd0.w;s.border_color=s._bd0.c;s.border_pos=s._bd0.p;delete s._bd0}});
@@ -25222,7 +25281,7 @@ function shopConfirmDesign(){
 
 // ---------- Frame Studio (admin only: /design?studio=1&conv=ID) ----------
 var STU_TX=[],STU_TO={},STU_TSEL='',STU_TN=0,STU_TDRAG=null,STU_TPINCH=null,STU_TCLK=0;
-var STUDIO=(qs('studio')==='1'),STU_CONV=qs('conv'),STU_PH=[],STU_SEL=[],STU_ARM='',STU_LOADED=false,STU_RESTORE=null,STU_DES=[],STU_WM_ON=false,STU_WM_LOADED=false;
+var STUDIO=(qs('studio')==='1'),STU_CONV=qs('conv'),STU_PH=[],STU_SEL=[],STU_ARM='',STU_LOADED=false,STU_RESTORE=null,STU_DES=[],STU_REEDIT_SOURCE=null,STU_WM_ON=false,STU_WM_LOADED=false;
 function stuEl(id){return document.getElementById(id)}
 function stuWmSync(){
   var b=stuEl('stuWmBtn');if(!b)return;
@@ -25868,14 +25927,19 @@ function stuPvcKey(){
   var m=String(STU_PVC||'').toUpperCase().replace(/[^A-Z0-9]/g,'').match(/PVC([0-9]+)/);
   return m?('PVC'+m[1]):'';
 }
-// Saves the finished design into the customer's own folder (PVC1711_COD649/PVC1711_edited_1.jpg), same as the Gallery downloads.
-// Returns true when saved to the folder; false means the caller should do a normal browser download.
-// Folder permission can only be asked right at the click, so it is started first and used later when the design is ready.
+function stuCurrentDownloadName(ext){
+  var pvc=String(STU_PVC||'frame').replace(/[^A-Za-z0-9]+/g,'_').replace(/^_+|_+$/g,'')||'frame';
+  var src=STU_REEDIT_SOURCE,ver=src?('_reedit_'+((Number(src.version)||1)+1)):'';
+  return pvc+'_frame-design_'+(STU_CONV||'x')+ver+'_'+Date.now()+'.'+ext;
+}
 function stuRootStart(){
   window.__stuRootP=null;
   try{if(window.showDirectoryPicker&&stuPvcKey()){window.__stuRootP=stuFolderRoot();window.__stuRootP.catch(function(){})}}catch(e){}
 }
-async function stuSaveToFolder(blob){
+// Saves the finished design into the customer's own folder (PVC1711_COD649/PVC1711_edited_1.jpg), same as the Gallery downloads.
+// Returns true when saved to the folder; false means the caller should do a normal browser download.
+// Folder permission can only be asked right at the click, so it is started first and used later when the design is ready.
+async function stuSaveToFolder(blob,fileName){
   var pvc=stuPvcKey();
   if(!pvc||!window.showDirectoryPicker)return false;
   var cod='';
@@ -25891,9 +25955,16 @@ async function stuSaveToFolder(blob){
     if(!root)return false;
     var fdn=pvc+(cod?'_COD'+cod:'');
     var d=await root.getDirectoryHandle(fdn,{create:true});
-    var pre=pvc+(cod?'_COD'+cod:'')+'_edited_',max=0;
-    for await(var e of d.values()){var nm=String(e.name||'');if(nm.indexOf(pre)===0){var n=parseInt(nm.slice(pre.length),10);if(n>max)max=n}}
-    var fn=pre+(max+1)+'.jpg';
+    var pre=pvc+(cod?'_COD'+cod:'')+'_edited_',max=0,used={};
+    for await(var e of d.values()){var nm=String(e.name||'');used[nm]=true;if(nm.indexOf(pre)===0){var n=parseInt(nm.slice(pre.length),10);if(n>max)max=n}}
+    var fn;
+    if(fileName){
+      var preferred=String(fileName),cm=preferred.match(/^PVC[0-9]+/i);
+      if(cod&&cm&&preferred.indexOf('_COD')<0)preferred=cm[0]+'_COD'+cod+preferred.slice(cm[0].length);
+      var stem=preferred.replace(new RegExp('[.][A-Za-z0-9]{2,4}$',''),'');
+      var ext=blob.type==='image/png'?'png':'jpg';fn=stem+'.'+ext;
+      var suffix=2;while(used[fn]){fn=stem+'_'+suffix+'.'+ext;suffix++}
+    }else fn=pre+(max+1)+'.'+(blob.type==='image/png'?'png':'jpg');
     var fh=await d.getFileHandle(fn,{create:true});
     var w=await fh.createWritable();await w.write(blob);await w.close();
     stuMsg('Saved: '+root.name+'/'+fdn+'/'+fn);
@@ -25909,15 +25980,24 @@ function stuDownload(){
   var sized=!!STU_PZ.on;
   stuRootStart();
   stuBuildHighResBlob(0,function(fb,pw,ph,dpi){
-    stuSaveToFolder(fb).then(function(sv){
-      if(sv===true||sv==='blocked')return;
-      var u=URL.createObjectURL(fb);
-      var a=document.createElement('a');a.href=u;
-      a.download=(STU_PVC?STU_PVC.replace(/[^A-Za-z0-9]+/g,'_')+'_':'')+'frame-design-'+(STU_CONV||'x')+(sized?('_'+pw+'x'+ph+'_'+dpi+'ppi'):'')+'.jpg';
-      document.body.appendChild(a);a.click();document.body.removeChild(a);
-      setTimeout(function(){URL.revokeObjectURL(u)},5000);
-      stuMsg(sized?('Downloaded: '+pw+' x '+ph+' px, '+dpi+' ppi.'):'Downloaded (full size, max quality, 300 ppi).');
-    });
+    var wanted=stuBackupFormat(),backupDpi=STU_PZ.on?(Number(STU_PZ.dpi)||300):300;
+    stuBackupBlob(fb,wanted).then(function(out){
+      if(out.size>24*1024*1024&&wanted==='image/jpeg')return stuFitBlobCap(out,backupDpi,24*1024*1024);
+      if(out.size>24*1024*1024)throw new Error('PNG is too large; trying JPG.');
+      return out;
+    }).catch(function(){
+      return stuBackupBlob(fb,'image/jpeg').then(function(out){return stuFitBlobCap(out,backupDpi,24*1024*1024)});
+    }).then(function(out){
+      var ext=out.type==='image/png'?'png':'jpg',fn=stuCurrentDownloadName(ext);
+      return stuSaveToFolder(out,fn).then(function(sv){
+        if(sv===true||sv==='blocked')return;
+        var u=URL.createObjectURL(out);
+        var a=document.createElement('a');a.href=u;a.download=fn;
+        document.body.appendChild(a);a.click();document.body.removeChild(a);
+        setTimeout(function(){URL.revokeObjectURL(u)},5000);
+        stuMsg(sized?('Downloaded: '+pw+' x '+ph+' px, '+dpi+' ppi ('+ext.toUpperCase()+').'):'Downloaded full size ('+ext.toUpperCase()+').');
+      });
+    }).catch(function(e){stuMsg('Download failed: '+String((e&&e.message)||e),true)});
   },function(msg){stuMsg(msg,true)});
 }
 function stuBuildProofKey(){
@@ -25946,12 +26026,12 @@ function stuSend(){
   if(!CUR||!STU_CONV)return;
   var sb=stuEl('stuSendBtn');if(sb){sb.disabled=true;sb.textContent='Saving & Sending...'}
   stuMsg('Saving to Gallery & preparing to send...');
-  stuSaveCore(true).catch(function(){return ''}).then(function(){
+  stuSaveCore(true).then(function(){
     return stuBuildProofKey();
   }).then(function(key){
     stuMsg('Sending to customer...');
     return fetch('/api/studio/send',{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json'},body:JSON.stringify({conv:Number(STU_CONV),key:key})});
-  }).then(function(r){return r.json().then(function(d){if(!r.ok||d.error)throw new Error(d.error||'Send failed');try{localStorage.setItem('pv_status_sync',String(STU_CONV)+':'+Date.now())}catch(e){}try{if(window.opener&&!window.opener.closed&&window.opener.refreshInbox)window.opener.refreshInbox()}catch(e){}stuMsg(d.via==='template'?'Saved in Gallery & sent via edit-ready template (Status: Edited).':'Saved in Gallery & sent to customer (Status: Edited).');stuBtnFlash(stuEl('stuSendBtn'),'✓ Sent','Send to customer')})}).catch(function(e){var msg=(e&&e.message)||'Could not send';stuMsg('Saved in Gallery, but send failed: '+msg,true);if(sb)sb.textContent='Send to customer';var el=stuEl('stuMsg');if(el&&el.scrollIntoView)el.scrollIntoView({behavior:'smooth',block:'center'});}).finally(function(){if(sb){sb.disabled=false;if(sb.textContent==='Saving & Sending...')sb.textContent='Send to customer'}});
+  }).then(function(r){return r.json().then(function(d){if(!r.ok||d.error)throw new Error(d.error||'Send failed');try{localStorage.setItem('pv_status_sync',String(STU_CONV)+':'+Date.now())}catch(e){}try{if(window.opener&&!window.opener.closed&&window.opener.refreshInbox)window.opener.refreshInbox()}catch(e){}stuMsg(d.via==='template'?'Saved in Gallery & sent via edit-ready template (Status: Edited).':'Saved in Gallery & sent to customer (Status: Edited).');stuBtnFlash(stuEl('stuSendBtn'),'✓ Sent','Send to customer')})}).catch(function(e){var msg=(e&&e.message)||'Could not send';stuMsg('Could not save/send: '+msg,true);if(sb)sb.textContent='Send to customer';var el=stuEl('stuMsg');if(el&&el.scrollIntoView)el.scrollIntoView({behavior:'smooth',block:'center'});}).finally(function(){if(sb){sb.disabled=false;if(sb.textContent==='Saving & Sending...')sb.textContent='Send to customer'}});
 }
 
 // Schedule: the finished (watermarked) design is saved now and sent to the customer at the picked date & time.
@@ -25976,7 +26056,7 @@ function stuSchedule(){
   stuSchedAsk().then(function(t){
     if(!t)return;
     stuMsg('Saving design to Gallery for scheduled send...');
-    stuSaveCore(true).catch(function(){return ''}).then(function(){
+    stuSaveCore(true).then(function(){
       return stuBuildProofKey();
     }).then(function(key){
       return fetch('/api/scheduled-sends',{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json'},body:JSON.stringify({path:'/api/studio/send',body:{conv:Number(STU_CONV),key:key},send_at:t,label:'Frame design'})});
@@ -26060,16 +26140,26 @@ function stuReopenAuto(){
   if(typeof TEMPLATES!=='undefined'&&TEMPLATES.length){openNow();return}
   STU_WAIT_REOPEN=openNow;
 }
-function stuDownloadUrl(key){
+function stuDesignExt(d){
+  return String((d&&d.key)||'').toLowerCase().slice(-4)==='.png'?'png':'jpg';
+}
+function stuDesignFileName(d){
+  if(d&&d.file_name)return String(d.file_name).replace(/[^A-Za-z0-9._-]+/g,'_');
+  var ext=stuDesignExt(d),base=String((d&&d.name)||'frame-design').replace(new RegExp('[.](jpe?g|png)$','i'),'').replace(/[^A-Za-z0-9._-]+/g,'_').replace(/^_+|_+$/g,'').slice(0,60)||'frame-design';
+  return base+'_'+String((d&&d.id)||Date.now())+'.'+ext;
+}
+function stuDownloadUrl(key,fileName){
   if(!key)return '';
-  return '/media/'+String(key).split('/').map(encodeURIComponent).join('/');
+  var u='/media/'+String(key).split('/').map(encodeURIComponent).join('/');
+  if(fileName)u+='?dl=1&name='+encodeURIComponent(fileName);
+  return u;
 }
 function stuSavedRender(){
   var el=stuEl('stuSaved');if(!el)return;
   if(!STU_DES.length){el.innerHTML='';return}
   el.innerHTML='<div class="muted" style="text-align:left;margin:8px 0 4px"><b>Saved designs</b></div>'+STU_DES.map(function(d,i){
-    var ext=String(d.key||'').toLowerCase().slice(-4)==='.png'?'png':'jpg';
-    var dl=d.key?('<a href="'+stuDownloadUrl(d.key)+'" download="'+esc(d.name||'design')+'.'+ext+'" style="font-size:12px;font-weight:700">Download</a> '):'';
+    var fn=stuDesignFileName(d);
+    var dl=d.key?('<a href="'+stuDownloadUrl(d.key,fn)+'" download="'+esc(fn)+'" style="font-size:12px;font-weight:700">Download</a> '):'<span class="error" style="font-size:12px">Backup missing</span> ';
     return '<div class="stu-row" style="justify-content:space-between"><span style="font-size:13px">'+esc(d.name)+'</span><span>'+dl+'<button type="button" class="secondary" onclick="stuSavedOpen('+i+')">Open</button> <button type="button" class="secondary" onclick="stuSavedDel('+i+')">Delete</button></span></div>';
   }).join('');
 }
@@ -26084,6 +26174,43 @@ function stuUrlsReady(cb){
     }).catch(function(){stuMsg('Could not save an uploaded photo',true)});
   },'image/jpeg',0.9);
 }
+function stuBackupFormat(){
+  var e=stuEl('stuBackupFormat');
+  return e&&e.value==='image/png'?'image/png':'image/jpeg';
+}
+function stuConvertBackupBlob(bl,mime,dpi){
+  return new Promise(function(resolve,reject){
+    var u=URL.createObjectURL(bl),im=new Image(),done=false;
+    function fail(e){if(done)return;done=true;URL.revokeObjectURL(u);reject(e)}
+    im.onload=function(){
+      try{
+        var c=document.createElement('canvas');
+        c.width=Math.max(1,im.naturalWidth||im.width||1);c.height=Math.max(1,im.naturalHeight||im.height||1);c._dpi=dpi;
+        var x=c.getContext('2d');
+        if(mime==='image/jpeg'){x.fillStyle='#ffffff';x.fillRect(0,0,c.width,c.height)}
+        x.drawImage(im,0,0);
+        ccCanvasBlob(c,mime,0.95).then(function(out){if(done)return;done=true;URL.revokeObjectURL(u);if(out)resolve(out);else reject(new Error('Could not create backup image'))}).catch(fail);
+      }catch(e){fail(e)}
+    };
+    im.onerror=function(){fail(new Error('Could not read backup image'))};
+    im.src=u;
+  });
+}
+function stuBackupBlob(bl,mime){
+  if(!bl)return Promise.reject(new Error('No image to back up'));
+  var dpi=STU_PZ.on?(Number(STU_PZ.dpi)||300):300;
+  if(bl.type===mime){
+    return bl.arrayBuffer().then(function(buf){
+      var u8=new Uint8Array(buf),out=mime==='image/png'?ccPngDpi(u8,dpi):ccJpgDpi(u8,dpi);
+      return new Blob([out],{type:mime});
+    });
+  }
+  return stuConvertBackupBlob(bl,mime,dpi);
+}
+function stuUploadBackupBlob(bl){
+  var mime=bl.type==='image/png'?'image/png':'image/jpeg',ext=mime==='image/png'?'png':'jpg';
+  return fetch('/media/upload?name=studio-saved.'+ext+'&raw=1',{method:'POST',credentials:'same-origin',headers:{'content-type':mime},body:bl}).then(function(res){return res.json().then(function(d){if(!res.ok)throw new Error(d.error||'Upload failed');if(!d||!d.key)throw new Error('Upload did not return an image key');return d})});
+}
 function stuSaveCore(quiet){
   if(!CUR)return Promise.reject(new Error('Pick a design first.'));
   return new Promise(function(resolve,reject){
@@ -26093,15 +26220,16 @@ function stuSaveCore(quiet){
       var fk=stuEl('stuFont').value;
       var data={tpl:CUR.id,slots:sl,tx_extra:STU_TX,tx_over:STU_TO,add_cal:CUR.slots.some(function(s){return s.id==='xcal'}),stu_bd:STU_BD,stu_ib:STU_IB,texts:TEXTS,cal_date:CAL_DATE,text_on:TEXT_ON,shade:STU_SH,font_name:fk?(FONT_NAMES[fk]||''):'',pz:STU_PZ.on?{on:true,unit:STU_PZ.unit,dpi:STU_PZ.dpi,wIn:STU_PZ.wIn,hIn:STU_PZ.hIn,keep:STU_PZ.keep,fit:STU_PZ.fit}:null};
       var nm=(STU_PVC?STU_PVC+' - ':'')+(CUR.name||'Design')+' - '+new Date().toLocaleString('en-IN',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
-      var doSave=function(ik){
-        fetch('/api/studio/designs',{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json'},body:JSON.stringify({conv:STU_CONV,name:nm,data:data,image_key:ik||''})}).then(function(res){return res.json()}).then(function(j){
-          if(j.error)throw new Error(j.error);STU_DES=j.list||[];stuSavedRender();
+      var doSave=function(d){
+        var reedit=STU_REEDIT_SOURCE?(STU_REEDIT_SOURCE.id||STU_REEDIT_SOURCE.key||''):'';
+        return fetch('/api/studio/designs',{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json'},body:JSON.stringify({conv:STU_CONV,name:nm,data:data,image_key:d.key,image_mime:d.type||'',reedit_of:reedit})}).then(function(res){return res.json().then(function(j){if(!res.ok||j.error)throw new Error(j.error||'Save failed');return j})}).then(function(j){
+          STU_DES=j.list||[];if(j.design)STU_REEDIT_SOURCE=j.design;stuSavedRender();
           try{if(window.opener&&!window.opener.closed&&window.opener.galleryLoad)window.opener.galleryLoad()}catch(e){}
-          if(!quiet){stuMsg(ik?'Design saved (full quality). It is also in Gallery and under Saved designs.':'Design saved. Find it under Saved designs.');stuBtnFlash(stuEl('stuSaveBtn'),'✓ Saved','Save design')}
-          resolve(ik||'');
-        }).catch(function(e){if(!quiet)stuMsg(e.message||'Save failed',true);reject(e)});
+          if(!quiet){var fn=j.design&&j.design.file_name?(' as '+j.design.file_name):'';stuMsg('Design saved'+fn+' (backup image). It is also in Gallery and under Saved designs.');stuBtnFlash(stuEl('stuSaveBtn'),'✓ Saved','Save design')}
+          return d.key;
+        });
       };
-      if(!quiet)stuMsg('Saving design (high quality)...');
+      if(!quiet)stuMsg('Saving design and backup image (high quality)...');
       var upThumb=function(bl,key){
         if(!bl||!key)return;
         try{
@@ -26121,18 +26249,31 @@ function stuSaveCore(quiet){
           im.src=u;
         }catch(e){}
       };
+      var uploadOut=function(out){
+        return stuUploadBackupBlob(out).then(function(d){upThumb(out,d.key);return d});
+      };
       var upBlob=function(bl){
-        return fetch('/media/upload?name=studio-saved.jpg&raw=1',{method:'POST',credentials:'same-origin',headers:{'content-type':'image/jpeg'},body:bl}).then(function(res){return res.json().then(function(d){if(!res.ok)throw new Error(d.error||'Upload failed');if(d&&d.key)upThumb(bl,d.key);return d})});
+        var wanted=stuBackupFormat(),dpi=STU_PZ.on?(Number(STU_PZ.dpi)||300):300;
+        return stuBackupBlob(bl,wanted).then(function(out){
+          if(out.size>24*1024*1024&&wanted==='image/jpeg')return stuFitBlobCap(out,dpi,24*1024*1024).then(uploadOut);
+          if(out.size>24*1024*1024)throw new Error('PNG backup is too large; trying JPG.');
+          return uploadOut(out);
+        }).catch(function(){
+          return stuBackupBlob(bl,'image/jpeg').then(function(out){return stuFitBlobCap(out,dpi,24*1024*1024)}).then(uploadOut);
+        });
+      };
+      var fallbackRender=function(){
+        stuRender(function(du){
+          fetch(du).then(function(res){return res.blob()}).then(upBlob).then(function(d){
+            doSave(d).then(resolve).catch(reject);
+          }).catch(reject);
+        },true,function(e){reject(new Error(e||'Could not prepare backup image'))});
       };
       try{
         stuBuildHighResBlob(25*1024*1024,function(fb){
-          upBlob(fb).then(function(d){doSave(d.key)}).catch(function(){doSave('')});
-        },function(){
-          stuRender(function(du){
-            fetch(du).then(function(res){return res.blob()}).then(upBlob).then(function(d){doSave(d.key)}).catch(function(){doSave('')});
-          });
-        });
-      }catch(e){doSave('')}
+          upBlob(fb).then(function(d){doSave(d).then(resolve).catch(reject)},fallbackRender);
+        },fallbackRender);
+      }catch(e){reject(e)}
     });
   });
 }
@@ -26149,6 +26290,7 @@ function stuSavedOpen(i){
   if(ti<0){stuMsg('This design template is no longer available.',true);return}
   STU_RESTORE=D;
   pickTemplate(ti);
+  STU_REEDIT_SOURCE=d;
   if(D.add_cal)stuAddCalSlot();
   if(D.stu_bd){STU_BD=D.stu_bd;try{stuBdApply();stuBdUi()}catch(e){}}
   if(D.stu_ib){STU_IB={w:Number(D.stu_ib.w)||0,c:D.stu_ib.c||'#d4af37'};try{stuIbUi()}catch(e){}}
@@ -30340,15 +30482,23 @@ async function handleRequest(request, env, ctx) {
   }
 }
 
-async function galleryAddDesign(env, convId, custId, key, ts) {
+async function galleryAddDesign(env, convId, custId, key, ts, fileName) {
   // Custom-design orders: the customer's finished design goes to Gallery as a plain item (status 'design'),
   // so it can be downloaded for printing. It is never queued for AI editing.
   try {
     if (!key || !convId || !custId) return;
     const wid = "design:" + key;
+    const mime = /[.]png$/i.test(key) ? "image/png" : "image/jpeg";
+    const fname = String(fileName || "").replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 120) || null;
+    if (fname) {
+      try { await env.DB.prepare("UPDATE media SET original_name=?,mime_type=? WHERE r2_key=?").bind(fname, mime, key).run(); } catch (e) {}
+    }
     const ex = await env.DB.prepare("SELECT id FROM image_edit_approvals WHERE wa_message_id=?").bind(wid).first();
-    if (ex) return;
-    await env.DB.prepare("INSERT INTO image_edit_approvals(conversation_id,customer_id,wa_message_id,r2_key,mime_type,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)").bind(convId, custId, wid, key, /[.]png$/i.test(key) ? "image/png" : "image/jpeg", "design", ts || now(), ts || now()).run();
+    if (ex) {
+      if (fname) await env.DB.prepare("UPDATE image_edit_approvals SET file_name=? WHERE id=?").bind(fname, ex.id).run();
+      return;
+    }
+    await env.DB.prepare("INSERT INTO image_edit_approvals(conversation_id,customer_id,wa_message_id,r2_key,mime_type,file_name,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)").bind(convId, custId, wid, key, mime, fname, "design", ts || now(), ts || now()).run();
   } catch (e) { console.log("GALLERY_DESIGN_ADD_ERROR " + String((e && e.message) || e)); }
 }
 let GAL_BACKFILLED = false;
