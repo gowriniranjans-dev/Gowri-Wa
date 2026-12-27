@@ -26014,11 +26014,17 @@ function stuReopenAuto(){
   if(typeof TEMPLATES!=='undefined'&&TEMPLATES.length){openNow();return}
   STU_WAIT_REOPEN=openNow;
 }
+function stuDownloadUrl(key){
+  if(!key)return '';
+  return '/media/'+String(key).split('/').map(encodeURIComponent).join('/');
+}
 function stuSavedRender(){
   var el=stuEl('stuSaved');if(!el)return;
   if(!STU_DES.length){el.innerHTML='';return}
   el.innerHTML='<div class="muted" style="text-align:left;margin:8px 0 4px"><b>Saved designs</b></div>'+STU_DES.map(function(d,i){
-    return '<div class="stu-row" style="justify-content:space-between"><span style="font-size:13px">'+esc(d.name)+'</span><span><button type="button" class="secondary" onclick="stuSavedOpen('+i+')">Open</button> <button type="button" class="secondary" onclick="stuSavedDel('+i+')">Delete</button></span></div>';
+    var ext=String(d.key||'').toLowerCase().slice(-4)==='.png'?'png':'jpg';
+    var dl=d.key?('<a href="'+stuDownloadUrl(d.key)+'" download="'+esc(d.name||'design')+'.'+ext+'" style="font-size:12px;font-weight:700">Download</a> '):'';
+    return '<div class="stu-row" style="justify-content:space-between"><span style="font-size:13px">'+esc(d.name)+'</span><span>'+dl+'<button type="button" class="secondary" onclick="stuSavedOpen('+i+')">Open</button> <button type="button" class="secondary" onclick="stuSavedDel('+i+')">Delete</button></span></div>';
   }).join('');
 }
 function stuUrlsReady(cb){
@@ -26044,6 +26050,7 @@ function stuSaveCore(quiet){
       var doSave=function(ik){
         fetch('/api/studio/designs',{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json'},body:JSON.stringify({conv:STU_CONV,name:nm,data:data,image_key:ik||''})}).then(function(res){return res.json()}).then(function(j){
           if(j.error)throw new Error(j.error);STU_DES=j.list||[];stuSavedRender();
+          try{if(window.opener&&!window.opener.closed&&window.opener.galleryLoad)window.opener.galleryLoad()}catch(e){}
           if(!quiet){stuMsg(ik?'Design saved (full quality). It is also in Gallery and under Saved designs.':'Design saved. Find it under Saved designs.');stuBtnFlash(stuEl('stuSaveBtn'),'✓ Saved','Save design')}
           resolve(ik||'');
         }).catch(function(e){if(!quiet)stuMsg(e.message||'Save failed',true);reject(e)});
