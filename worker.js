@@ -5886,8 +5886,8 @@ async function api(request, env, ctx) {
     const mime = mm[1];
     const key = "ai-combined/" + rows[0].customer_id + "/" + Date.now() + "." + (MIME_EXT[mime] || "jpg");
     const noAiPng = !!b.no_ai && mime === "image/png";
-    if (noAiPng) bytes = pngWithDpi(bytes, 300);
-    await env.MEDIA.put(key, bytes, noAiPng ? editedR2Options(mime) : { httpMetadata: { contentType: mime } });
+    const storedBytes = noAiPng ? pngWithDpi(bytes, 300) : bytes;
+    await env.MEDIA.put(key, storedBytes, noAiPng ? editedR2Options(mime) : { httpMetadata: { contentType: mime } });
     const t = now();
     const ins = await env.DB.prepare(
       "INSERT INTO image_edit_approvals(conversation_id,customer_id,wa_message_id,r2_key,mime_type,status,created_at,updated_at,cmb_count) VALUES(?,?,?,?,?,?,?,?,?)"
