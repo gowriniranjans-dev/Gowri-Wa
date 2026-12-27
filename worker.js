@@ -24288,7 +24288,7 @@ function loadTemplates(){
 }
 
 function pickTemplate(i){
-  if(!STU_RESTORE)STU_REEDIT_SOURCE=null;
+  if(!STU_RESTORE){STU_REEDIT_SOURCE=null;STU_REEDIT_ACTIVE=false;}
   CUR=TEMPLATES[i];
   if(CUR&&CUR.slots)CUR.slots=CUR.slots.filter(function(s){return s.id!=='xcal'}); // a calendar added in Frame Studio belongs to that one job only
   if(CUR&&CUR.slots)CUR.slots.forEach(function(s){if(s._bd0){s.border_w=s._bd0.w;s.border_color=s._bd0.c;s.border_pos=s._bd0.p;delete s._bd0}});
@@ -24351,6 +24351,7 @@ function applyRestore(d){
   var m=document.getElementById('orderMsg');if(m)m.innerHTML='<p class="error">Please add your photos again to update this design.</p>';
 }
 function goStep1(){
+  if(STUDIO){STU_RESTORE=null;STU_REEDIT_ACTIVE=false;STU_REEDIT_SOURCE=null;}
   document.getElementById('step1').classList.remove('hidden');
   document.getElementById('step2').classList.add('hidden');
   try{window.scrollTo(0,0)}catch(e){}
@@ -25340,7 +25341,7 @@ function shopConfirmDesign(){
 
 // ---------- Frame Studio (admin only: /design?studio=1&conv=ID) ----------
 var STU_TX=[],STU_TO={},STU_TSEL='',STU_TN=0,STU_TDRAG=null,STU_TPINCH=null,STU_TCLK=0;
-var STUDIO=(qs('studio')==='1'),STU_CONV=qs('conv'),STU_PH=[],STU_SEL=[],STU_ARM='',STU_LOADED=false,STU_RESTORE=null,STU_DES=[],STU_REEDIT_SOURCE=null,STU_WM_ON=false,STU_WM_LOADED=false;
+var STUDIO=(qs('studio')==='1'),STU_CONV=qs('conv'),STU_PH=[],STU_SEL=[],STU_ARM='',STU_LOADED=false,STU_RESTORE=null,STU_DES=[],STU_REEDIT_SOURCE=null,STU_REEDIT_ACTIVE=false,STU_WM_ON=false,STU_WM_LOADED=false;
 function stuEl(id){return document.getElementById(id)}
 function stuWmSync(){
   var b=stuEl('stuWmBtn');if(!b)return;
@@ -25499,7 +25500,16 @@ function stuLoadImg(url,cb,prio){
   if(hi)STU_Q.unshift(job);else STU_Q.push(job);
   stuPumpQ();
 }
+function stuMediaRestoreUrl(url){
+  var s=String(url||''),pub='/media/pub/',i=s.indexOf(pub);
+  if(i>=0){
+    var key=s.slice(i+pub.length).split('?')[0].split('#')[0];
+    return '/media/pub/'+key.split('/').map(encodeURIComponent).join('/');
+  }
+  return s;
+}
 function stuPlace(id,url,o){
+  url=stuMediaRestoreUrl(url);
   if(!CUR)return;
   var s=CUR.slots.find(function(x){return x.id===id});if(!s)return;
   stuLoadImg(url,function(img){
@@ -25593,7 +25603,7 @@ function stuLoadPhotos(){
     ed.forEach(function(e){if(e&&e.key)STU_PH.push({key:e.key,url:'/media/'+encodeURI(e.key),ts:e.ts,edited:true})});
     STU_LOADED=true;
     stuEl('stuInfo').textContent='('+STU_PH.length+')';
-    if(CUR&&!STU_RESTORE)stuAutoFill();
+    if(CUR&&!STU_REEDIT_ACTIVE)stuAutoFill();
     stuRenderStrip();
     var st=stuEl('stuStrip');if(st)st.scrollLeft=st.scrollWidth;
   }).catch(function(e){stuMsg(e.message||'Could not load photos',true)});
@@ -25833,9 +25843,9 @@ function stuAfterPick(){
   stuEl('studioBox').classList.remove('hidden');
   var ccb=document.getElementById('ccStuBtn');if(ccb)ccb.style.display='';
   STU_ARM='';
-  if(!STU_RESTORE){STU_TX=[];STU_TO={};STU_TSEL='';STU_SH=stuShDefault();try{stuShUi()}catch(e){}try{stuTUi()}catch(e){}}
+  if(!STU_RESTORE&&!STU_REEDIT_ACTIVE){STU_TX=[];STU_TO={};STU_TSEL='';STU_SH=stuShDefault();try{stuShUi()}catch(e){}try{stuTUi()}catch(e){}}
   stuFontApply();
-  if(STU_LOADED&&!STU_RESTORE)stuAutoFill();
+  if(STU_LOADED&&!STU_REEDIT_ACTIVE)stuAutoFill();
 }
 function stuRender(cb,fullMax,onFail,maxCap){
   var miss=CUR.slots.filter(function(s){return s.type==='photo'}).some(function(s){return !PH[s.id]||!PH[s.id].hasPhoto});
@@ -26229,7 +26239,7 @@ function stuUrlsReady(cb){
   c.width=im.width;c.height=im.height;c.getContext('2d').drawImage(im,0,0);
   c.toBlob(function(bl){
     fetch('/media/upload?name=studio-photo.jpg&raw=1',{method:'POST',credentials:'same-origin',headers:{'content-type':'image/jpeg'},body:bl}).then(function(r){return r.json()}).then(function(j){
-      PH[id].url=j.url||('/media/'+j.key);stuUrlsReady(cb);
+      PH[id].url=j.url?stuMediaRestoreUrl(j.url):(j.key?('/media/'+String(j.key).split('/').map(encodeURIComponent).join('/')):'');stuUrlsReady(cb);
     }).catch(function(){stuMsg('Could not save an uploaded photo',true)});
   },'image/jpeg',0.9);
 }
@@ -26348,6 +26358,7 @@ function stuSavedOpen(i){
   var D=d.data,ti=TEMPLATES.findIndex(function(t){return String(t.id)===String(D.tpl)});
   if(ti<0){stuMsg('This design template is no longer available.',true);return}
   STU_RESTORE=D;
+  STU_REEDIT_ACTIVE=Object.keys(D.slots||{}).length>0;
   pickTemplate(ti);
   STU_REEDIT_SOURCE=d;
   if(D.add_cal)stuAddCalSlot();
@@ -26369,7 +26380,7 @@ function stuSavedOpen(i){
   var rtry=0;
   function stuRetryPlace(){
     rtry++;
-    if(!CUR||String(CUR.id)!==String(D.tpl))return;
+    if(!STU_RESTORE||!CUR||String(CUR.id)!==String(D.tpl))return;
     var miss=Object.keys(D.slots||{}).filter(function(id){return !(PH[id]&&PH[id].hasPhoto)});
     if(miss.length&&rtry<=4){miss.forEach(function(id){var q=D.slots[id];stuPlace(id,q.url,q)});setTimeout(stuRetryPlace,2500)}
     else{STU_RESTORE=null;draw()}
