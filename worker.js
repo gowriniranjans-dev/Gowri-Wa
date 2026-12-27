@@ -6470,7 +6470,7 @@ async function api(request, env, ctx) {
     if (m.media_key && String(m.media_key).startsWith("extlink:")) return Response.redirect(String(m.media_key).slice(8), 302);
     if (!env.MEDIA) return json({ error: "R2 not connected" }, 400);
     let key = m.media_key, mime = m.mime_type;
-    if (!key) {
+    if (!key || (url.searchParams.get("retry") === "1" && m.direction === "in")) {
       const conv = await env.DB.prepare("SELECT source_phone_number_id FROM conversations WHERE id=?").bind(m.conversation_id).first();
       const number = conv ? await getNumber(env, conv.source_phone_number_id) : null;
       if (!number) return json({ error: "WhatsApp number not connected" }, 400);
@@ -11736,12 +11736,65 @@ function msgMediaUrl(x){
   if(mk)return b+'/media/'+mk.split('/').map(encodeURIComponent).join('/');
   return b+'/api/messages/'+(x&&x.id)+'/media';
 }
+function msgAudioFallback(x){
+  if(!x||x.direction!=='in'||!x.id||!x.media_key||String(x.media_key).indexOf('extlink:')===0)return '';
+  return '/api/messages/'+Number(x.id)+'/media?retry=1';
+}
 function msgMedia(x){
   var u=escAttr(msgMediaUrl(x)),t=x.type;
   if(t==='image'||t==='sticker')return '<img src="'+u+'" alt="photo" class="ib-img" loading="lazy" decoding="async" style="cursor:zoom-in" onclick="ibView('+x.id+')" onerror="imgFail(this)">';
   if(t==='video')return '<video src="'+u+'" controls preload="none" playsinline class="ib-vid"></video>';
-  if(t==='audio'||t==='voice')return '<audio src="'+u+'" controls preload="none" style="display:block;max-width:100%;margin-bottom:4px"></audio>';
+  if(t==='audio'||t==='voice'){
+    var af=msgAudioFallback(x);
+    return '<audio src="'+u+'" controls preload="auto" playsinline'+(af?' data-audio-fallback="'+escAttr(af)+'"':'')+' onerror="ibAudioError(this)" style="display:block;max-width:100%;margin-bottom:4px"></audio>';
+  }
   return '<a href="'+u+'" target="_blank">&#128196; '+esc(x.filename||t)+'</a><br>';
+}
+function ibAudioError(el){
+  if(!el)return;
+  var u=el.getAttribute('data-audio-fallback');
+  if(!u||el.dataset.audioRetried)return;
+  el.dataset.audioRetried='1';
+  el.removeAttribute('data-audio-fallback');
+  el.src=u;
+  try{el.load()}catch(e){}
+}
+function ibWarmAudio(m){
+  var warm=window.__ibAudioWarm||(window.__ibAudioWarm={}),stamp=Date.now();
+  (m||[]).filter(function(x){return x&&x.direction==='in'&&(x.type==='audio'||x.type==='voice')&&(x.media_id||x.media_key)}).slice(-6).forEach(function(x){
+    var u=msgMediaUrl(x);if(!u)return;
+    var at=warm[u];if(at&&(at===true||stamp-at<30000))return;
+    warm[u]=stamp;
+    fetch(u,{method:'HEAD',credentials:'same-origin'}).then(function(r){if(!r.ok)throw new Error('audio warm failed');warm[u]=true}).catch(function(){
+      var fu=msgAudioFallback(x);if(!fu)return;
+      var fat=warm[fu];if(fat&&(fat===true||stamp-fat<30000))return;
+      warm[fu]=stamp;
+      fetch(fu,{method:'HEAD',credentials:'same-origin'}).then(function(r){if(!r.ok)throw new Error('audio retry warm failed');warm[fu]=true}).catch(function(){});
+    });
+  });
+}
+function ibAudioStates(box){
+  if(!box)return [];
+  return Array.prototype.map.call(box.querySelectorAll('audio'),function(a){
+    var row=a.closest('.ib-m');
+    return {id:row?row.dataset.mid:'',el:a,time:a.currentTime,playing:!a.paused&&!a.ended,src:a.getAttribute('src')||''};
+  });
+}
+function ibRestoreAudio(box,states){
+  if(!box||!states||!states.length)return;
+  states.forEach(function(st){
+    if(!st.id)return;
+    var row=box.querySelector('.ib-m[data-mid="'+st.id+'"]'),next=row&&row.querySelector('audio');
+    if(!next||next.getAttribute('src')!==st.src)return;
+    next.replaceWith(st.el);
+    try{if(isFinite(st.time)&&Math.abs(st.el.currentTime-st.time)>0.05)st.el.currentTime=st.time}catch(e){}
+    if(st.playing&&st.el.paused){try{var p=st.el.play();if(p&&p.catch)p.catch(function(){})}catch(e){}}
+  });
+}
+function ibReplaceMessages(box,html){
+  var states=ibAudioStates(box);
+  box.innerHTML=html;
+  ibRestoreAudio(box,states);
 }
 
 function ibTicks(x){
@@ -11870,7 +11923,7 @@ function ibMsgSelToggle(force){
   IBMSEL.ids={};
   ibMsgSelSyncBtn();
   var box=$('#msgs');
-  if(box){var top=box.scrollTop;box.innerHTML=msgsHtml(IB.msgs);box.scrollTop=top}
+  if(box){var top=box.scrollTop;ibReplaceMessages(box,msgsHtml(IB.msgs));box.scrollTop=top}
 }
 function ibMsgSelHit(id){
   if(!IBMSEL.on)return;
@@ -11892,7 +11945,7 @@ function ibMsgSelAll(custOnly){
   });
   ibMsgSelSyncBtn();
   var box=$('#msgs');
-  if(box){var top=box.scrollTop;box.innerHTML=msgsHtml(IB.msgs);box.scrollTop=top}
+  if(box){var top=box.scrollTop;ibReplaceMessages(box,msgsHtml(IB.msgs));box.scrollTop=top}
 }
 function ibMsgDelSel(){
   var ids=[];for(var k in IBMSEL.ids)if(IBMSEL.ids[k])ids.push(Number(k));
@@ -11913,7 +11966,7 @@ async function ibMsgDelSelGo(ids){
     }
     ibMsgSelSyncBtn();
     var box=$('#msgs');
-    if(box){var top=box.scrollTop;box.innerHTML=msgsHtml(IB.msgs);box.scrollTop=top}
+    if(box){var top=box.scrollTop;ibReplaceMessages(box,msgsHtml(IB.msgs));box.scrollTop=top}
     ibRefreshList().catch(function(){});
     try{pvfToast('Deleted '+ids.length+' photo'+(ids.length===1?'':'s'))}catch(e){}
   }catch(e){fail(e)}
@@ -12017,9 +12070,9 @@ async function ibLoadEarlier(){
   try{
     var m=await api(msgUrl(id));
     if(id!==CHAT_ID)return;
-    IB.msgs=m;CHAT_SIG=msgSig(m);
+    IB.msgs=m;CHAT_SIG=msgSig(m);ibWarmAudio(m);
     var box=$('#msgs');
-    if(box){var oh=box.scrollHeight,ot=box.scrollTop;box.innerHTML=msgsHtml(m);box.scrollTop=box.scrollHeight-oh+ot}
+    if(box){var oh=box.scrollHeight,ot=box.scrollTop;ibReplaceMessages(box,msgsHtml(m));box.scrollTop=box.scrollHeight-oh+ot}
   }catch(e){fail(e)}
 }
 function msgsHtml(m){
@@ -12318,7 +12371,7 @@ async function ibDelMsg(id){
       ibUpdatePhotoCntBtn(IB.cur.in_img_cnt);
     }
     var box=$('#msgs');
-    if(box){var top=box.scrollTop;box.innerHTML=msgsHtml(IB.msgs);box.scrollTop=top}
+    if(box){var top=box.scrollTop;ibReplaceMessages(box,msgsHtml(IB.msgs));box.scrollTop=top}
     ibRefreshList().catch(function(){});
   }catch(e){fail(e)}
 }
@@ -13305,6 +13358,7 @@ function ibRenderChat(keep){
   var draft=keep&&$('#reply')?$('#reply').value:'';
   var oldBox=keep?$('#msgs'):null;
   var oldTop=oldBox?oldBox.scrollTop:0;
+  var audioStates=oldBox?ibAudioStates(oldBox):[];
   pane.innerHTML=ibChatHtml();
   try{if(IB.cur)ibSchedLoad(IB.cur.id)}catch(e){}
   var ib=$('#ib');
@@ -13314,7 +13368,11 @@ function ibRenderChat(keep){
   if(r){r.value=draft;ibAutosize(r);ibWireComposer()}
   ibWireMsgs();
   var box=$('#msgs');
-  if(box)box.scrollTop=keep?oldTop:box.scrollHeight;
+  if(box){
+    if(audioStates.length)ibRestoreAudio(box,audioStates);
+    box.scrollTop=keep?oldTop:box.scrollHeight;
+  }
+  ibWarmAudio(IB.msgs);
   winUpdate();
   micUi();
   ibQrCheck();
@@ -13523,7 +13581,7 @@ async function ibSelect(id){
     }
     var nextSig=msgSig(m);
     var hadShell=!mem&&!!cached;
-    IB.cur=cv;IB.msgs=m;
+    IB.cur=cv;IB.msgs=m;ibWarmAudio(m);
     CHAT_WIN=Number(cv.last_customer_message_at||0);CHAT_REF=Number(cv.last_referral_at||0);CHAT_OPTOUT=!!cv.opted_out;
     api(tplUrl).catch(function(){return []}).then(function(t){
       if(CHAT_ID!==id)return;
@@ -13536,7 +13594,7 @@ async function ibSelect(id){
     if(hadShell){
       CHAT_SIG=nextSig;
       var box0=$('#msgs');
-      if(box0){box0.innerHTML=msgsHtml(m);box0.scrollTop=box0.scrollHeight}
+      if(box0){ibReplaceMessages(box0,msgsHtml(m));box0.scrollTop=box0.scrollHeight}
       ibSyncStatusUi(cv);ibUpdatePhotoCntBtn(cv.in_img_cnt);winUpdate();
     }else if(!mem||nextSig!==CHAT_SIG){
       CHAT_SIG=nextSig;
@@ -13606,7 +13664,7 @@ async function refreshChat(force){
   var r=await Promise.all([api('/conversations/'+id),api(msgUrl(id))]);
   if(id!==CHAT_ID)return;
   var cv=r[0],m=r[1];
-  IB.cur=cv;IB.msgs=m;
+  IB.cur=cv;IB.msgs=m;ibWarmAudio(m);
   ibSyncTicks(m);
   try{ibCacheSet(id,cv,m)}catch(e){}
   CHAT_WIN=Number(cv.last_customer_message_at||0);
@@ -13622,7 +13680,7 @@ async function refreshChat(force){
     var box=$('#msgs');
     if(box){
       var near=force||(box.scrollHeight-box.scrollTop-box.clientHeight)<80;
-      box.innerHTML=msgsHtml(m);
+      ibReplaceMessages(box,msgsHtml(m));
       if(near)box.scrollTop=box.scrollHeight;
     }
   }
