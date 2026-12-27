@@ -17041,10 +17041,10 @@ function pvRegisterMediaKeys(rows){
   });
 }
 function pvDirectMediaUrl(h){
-  var map=window.__pvMediaKeys||{},s=String(h||''),key='',m=s.match(/^\/api\/ai-image\/version-media\/(\d+)/);
+  var map=window.__pvMediaKeys||{},s=String(h||''),key='',m=s.match(new RegExp('^/api/ai-image/version-media/([0-9]+)'));
   if(m)key=map['version:'+m[1]];
   else{
-    m=s.match(/^\/api\/ai-image\/media\/(\d+)/);
+    m=s.match(new RegExp('^/api/ai-image/media/([0-9]+)'));
     if(m){
       var type=s.indexOf('type=first_edited')>=0?'first_edited':(s.indexOf('type=edited')>=0?'edited':'original');
       key=map[m[1]+':'+type];
